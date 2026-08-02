@@ -686,28 +686,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     if args.keys:
-        found = len(updated_keys)
-        requested = len(args.keys)
-        stats = f"{found}/{requested} 个 block"
-        if updated_keys:
-            stats += f"（{', '.join(updated_keys)}）"
-        target = stats
-    else:
-        target = str(args.output)
+        found = set(updated_keys)
+        for key in args.keys:
+            print(f"{key}：{1 if key in found else 0} 个 block")
+
+        if args.check:
+            if changed:
+                print(f"需要更新：{args.output}")
+                return 1
+            print(f"已是最新：{args.output}")
+            return 0
+
+        if changed:
+            verb = "已生成" if created else "已更新"
+            print(f"{verb}：{args.output}")
+        else:
+            print(f"内容未变化：{args.output}")
+        return 0
 
     if args.check:
         if changed:
-            print(f"{target} 需要更新")
+            print(f"{args.output} 需要更新")
             return 1
-        print(f"{target} 已是最新")
+        print(f"{args.output} 已是最新")
         return 0
 
     if changed:
-        if args.keys:
-            verb = "已生成" if created else "已更新"
-            print(f"{verb} {target}：{args.output}")
-        else:
-            print(f"已生成：{args.output}")
+        print(f"已生成：{args.output}")
     else:
         print(f"内容未变化：{args.output}")
     return 0

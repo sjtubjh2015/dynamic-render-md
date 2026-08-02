@@ -85,11 +85,13 @@ uv run render_template.py --key demo.summary --output output/template.md
 
 这样能保证"只激活指定 key 对应的 render block，其他内容和 render block 都不变化"——即使是第一次生成也不会意外触发别的渲染函数。之后再对同一个输出文件用其他 key 跑 `--key`，同样只会改动那个 key 对应的内容，此前已渲染的 block 不受影响。想要一次性渲染所有 block，运行不带 `--key` 的全量渲染即可。
 
-`--key` 传的值不需要预先注册、也不校验是否存在——找不找得到完全取决于扫描 `template.md`（以及局部更新时的目标文件）的结果：扫到就更新，扫不到就跳过，**不会报错**。命令执行完会汇报"N/M 个 block"，M 是你传了几个 `--key`，N 是其中实际扫描到并更新的个数，括号里列出具体是哪些 key：
+`--key` 传的值不需要预先注册、也不校验是否存在——找不找得到完全取决于扫描 `template.md`（以及局部更新时的目标文件）的结果：扫到就更新，扫不到就跳过，**不会报错**。命令执行完会按你传入的每个 `--key` 各打一行，报告这个 key 实际匹配并更新了几个 block（正常情况下要么 0 要么 1）——如果某个 key 显示 0，多半是拼错了或者模板里没有这个 block：
 
 ```bash
 uv run render_template.py --key demo.summary --key typo.key
-# 已生成 1/2 个 block（demo.summary）：output/template.md
+# demo.summary：1 个 block
+# typo.key：0 个 block
+# 已生成：output/template.md
 ```
 
 这个设计是故意的：key 是否存在这件事，`template.md` 本身就是唯一的事实来源，命令行没必要再单独校验一遍、也没必要为了一个手滑的 key 名把整次调用搞失败——多传几个 key 试一下，看统计结果就知道哪些真正命中了。

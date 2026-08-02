@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -395,6 +397,27 @@ class CliKeyedBootstrapTests(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertIn("自动生成摘要", content)
             self.assertIn('{{ render("render_table") }}', content)
+
+    def test_reports_a_per_key_block_count(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output.md"
+            captured = io.StringIO()
+            with contextlib.redirect_stdout(captured):
+                main(
+                    [
+                        "--source",
+                        str(SOURCE_TEMPLATE),
+                        "--output",
+                        str(output),
+                        "--key",
+                        "demo.summary",
+                        "--key",
+                        "not.a.real.key",
+                    ]
+                )
+            lines = captured.getvalue().splitlines()
+            self.assertIn("demo.summary：1 个 block", lines)
+            self.assertIn("not.a.real.key：0 个 block", lines)
 
 
 class RendererContractTests(unittest.TestCase):
