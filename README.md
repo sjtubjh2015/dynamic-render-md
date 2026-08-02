@@ -5,10 +5,8 @@
 ```text
 template.md           Jinja2 源模板，人工维护
 renderers/            每个 key 对应一个 Markdown render function
-renderer_registry.py  key 到函数和默认参数的静态注册表
-render_protocol.py    RENDER:START/END 标记的解析、校验与原子写入
-render_template.py    CLI 入口，渲染并生成 output/template.md
-output/template.md    最终 Markdown 文档
+render_template.py    CLI 入口 + render block 协议 + 渲染函数注册表
+output/template.md    最终 Markdown 文档（不提交到 git）
 tests/                单元测试
 ```
 
@@ -16,11 +14,12 @@ tests/                单元测试
 
 - **`template.md`**：人工维护的 Jinja2 源模板。用 `<!-- RENDER:START/END key="..." -->` 标记出每个动态区块，区块内容用 `{{ render("函数名", 参数...) }}` 调用注册表里的渲染函数；标记外的文字保持不变。
 - **`renderers/`**：具体的渲染函数实现，每个函数接收关键字参数、返回一段 Markdown 字符串（例如 `demo_summary.py` 的 `render_summary`、`demo_table.py` 的 `render_table`）。这一层只管生成内容，不关心自己会被放进文档的哪个位置。
-- **`renderer_registry.py`**：key 到渲染函数的静态白名单注册表（`RENDERERS`）。负责校验函数名/参数/返回内容是否合法，只允许调用显式注册过的函数，不接受动态 import 或按名字反射调用任意代码。`render_function`/`render_block`/`render_blocks` 是它对外暴露的调用入口。
-- **`render_protocol.py`**：处理 `RENDER:START/END` 标记本身的通用逻辑，和具体渲染内容无关。包括：解析/校验标记格式（`validate_key`）、从源模板里按 key 提取区块内容（`extract_block_templates`）、以及把新内容写回目标文件时的流式扫描、原子替换（临时文件 + `fsync` + `os.replace`）和符号链接防护（`update_blocks_file`/`update_block_file`）。
-- **`render_template.py`**：命令行入口，把上面几层串起来。`render_document`/`render_to_path` 做全量渲染（用 Jinja2 渲染整份 `template.md`），`render_selected_blocks` 结合 `render_protocol` 只渲染指定 key 对应的模板片段，供 `--key` 局部更新使用。也负责 `--check`（只检查是否需要更新）等 CLI 参数解析。
-- **`output/template.md`**：渲染结果，不建议手工编辑——下次全量/局部渲染都会覆盖对应内容。
-- **`tests/`**：单元测试，覆盖全量渲染、局部更新、`--check`、符号链接拒绝等场景。
+- **`render_template.py`**：整个渲染流程只有这一个模块，内部按职责分三段：
+  - **render block 协议**：解析/校验 `RENDER:START/END` 标记（`validate_key`）、从源模板里按 key 提取区块内容（`extract_block_templates`）、把新内容写回目标文件时的流式扫描 + 原子替换（临时文件 + `fsync` + `os.replace`）+ 符号链接防护（`update_blocks_file`/`update_block_file`）。
+  - **渲染函数注册表**：key 到渲染函数的静态白名单（`RENDERERS`）。负责校验函数名/参数/返回内容是否合法，只允许调用显式注册过的函数，不接受动态 import 或按名字反射调用任意代码。`render_function`/`render_block`/`render_blocks` 是它对外暴露的调用入口。
+  - **Jinja2 渲染 + CLI**：`render_document`/`render_to_path` 做全量渲染（用 Jinja2 渲染整份 `template.md`），`render_selected_blocks` 只渲染指定 key 对应的模板片段供 `--key` 局部更新使用，`main()` 负责 `--source`/`--output`/`--check`/`--key` 等 CLI 参数解析和落盘。
+- **`output/template.md`**：渲染结果，不建议手工编辑——下次全量/局部渲染都会覆盖对应内容；这是生成产物，`.gitignore` 里已排除，不提交到 git。
+- **`tests/`**：单元测试，覆盖全量渲染、局部更新、`--check`、符号链接拒绝、原地更新等场景。
 
 ## 模板写法
 
@@ -97,13 +96,13 @@ uv run render_template.py --source draft.md --output draft.md --key demo.summary
 
 **项目默认的 `template.md`（即省略 `--source` 时的路径）不允许作为原地更新的目标**：如果 `--source` 和 `--output` 同时解析到这个默认路径，命令会直接报错退出，不会执行任何渲染。这是为了防止手滑把项目的主模板"烧成"静态文档、丢失里面的 `{{ render(...) }}` 调用。想要原地更新，请先把模板复制成别的文件名（如上面的 `draft.md`）再操作；`template.md` 本身作为 `--source`、输出到其他路径（包括默认的 `output/template.md`）不受这条限制影响。
 
-每个 render function 返回 Markdown 字符串。函数名和默认参数在 `renderer_registry.py` 中显式注册：
+每个 render function 返回 Markdown 字符串。函数名和默认参数在 `render_template.py` 的 `RENDERERS` 注册表里显式注册：
 
 ```python
-import renderer_registry
+from render_template import render_block
 
 
-renderer_registry.render_block(
+render_block(
     "demo.summary",
     parameters={"title": "自定义摘要"},
 )
