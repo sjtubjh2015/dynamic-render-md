@@ -10,7 +10,6 @@ from jinja2.exceptions import TemplateSyntaxError, UndefinedError
 from render_template import (
     OUTPUT_PATH,
     SOURCE_PATH,
-    RenderBlockError,
     RendererError,
     available_function_names,
     create_environment,
@@ -121,25 +120,27 @@ class JinjaOutputTests(unittest.TestCase):
             self.assertTrue(changed)
             self.assertEqual(output.read_text(encoding="utf-8"), before)
 
-    def test_partial_update_requires_existing_keyed_output(self) -> None:
+    def test_partial_update_silently_skips_key_missing_from_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "template.md"
             output.write_text("plain Markdown\n", encoding="utf-8")
-            with self.assertRaises(RenderBlockError):
-                update_block_file(output, "demo.summary", "new")
+            changed = update_block_file(output, "demo.summary", "new")
+            self.assertFalse(changed)
+            self.assertEqual(output.read_text(encoding="utf-8"), "plain Markdown\n")
 
     def test_partial_update_can_replace_multiple_selected_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "template.md"
             render_to_path(SOURCE_TEMPLATE, output)
-            changed = update_blocks_file(
+            update_result = update_blocks_file(
                 output,
                 {
                     "demo.summary": render_function("render_summary"),
                     "demo.table": render_function("render_table"),
                 },
             )
-            self.assertTrue(changed)
+            self.assertTrue(update_result.changed)
+            self.assertEqual(update_result.updated_keys, ("demo.summary", "demo.table"))
             result = output.read_text(encoding="utf-8")
             self.assertIn("自动生成摘要", result)
             self.assertIn("| 示例 A | 12.34 |", result)
@@ -161,13 +162,13 @@ class JinjaOutputTests(unittest.TestCase):
             render_to_path(source, output)
             before = output.read_text(encoding="utf-8")
 
-            changed = update_blocks_file(
+            update_result = update_blocks_file(
                 output,
                 render_selected_blocks(["demo.summary"], source),
             )
             after = output.read_text(encoding="utf-8")
 
-            self.assertTrue(changed)
+            self.assertTrue(update_result.changed)
             self.assertIn("> 模板参数。", after)
             self.assertEqual(
                 before.split('key="demo.table"', 1)[1],
@@ -335,6 +336,65 @@ class CliKeyedBootstrapTests(unittest.TestCase):
             self.assertIn("自动生成摘要", content)
             self.assertIn('{{ render("render_table") }}', content)
             self.assertIn("人工维护的内容", content)
+
+    def test_unknown_key_against_existing_output_does_not_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output.md"
+            render_to_path(SOURCE_TEMPLATE, output)
+            before = output.read_text(encoding="utf-8")
+
+            exit_code = main(
+                [
+                    "--source",
+                    str(SOURCE_TEMPLATE),
+                    "--output",
+                    str(output),
+                    "--key",
+                    "not.a.real.key",
+                ]
+            )
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(output.read_text(encoding="utf-8"), before)
+
+    def test_check_reports_zero_of_requested_when_key_not_found(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output.md"
+            render_to_path(SOURCE_TEMPLATE, output)
+
+            exit_code = main(
+                [
+                    "--source",
+                    str(SOURCE_TEMPLATE),
+                    "--output",
+                    str(output),
+                    "--key",
+                    "not.a.real.key",
+                    "--check",
+                ]
+            )
+            self.assertEqual(exit_code, 0)
+
+    def test_mixed_known_and_unknown_keys_updates_only_the_known_one(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output.md"
+            exit_code = main(
+                [
+                    "--source",
+                    str(SOURCE_TEMPLATE),
+                    "--output",
+                    str(output),
+                    "--key",
+                    "demo.summary",
+                    "--key",
+                    "not.a.real.key",
+                ]
+            )
+            content = output.read_text(encoding="utf-8")
+
+            self.assertEqual(exit_code, 0)
+            self.assertIn("自动生成摘要", content)
+            self.assertIn('{{ render("render_table") }}', content)
 
 
 class RendererContractTests(unittest.TestCase):

@@ -16,7 +16,7 @@ tests/                单元测试
 - **`renderers/`**：具体的渲染函数实现，每个函数接收关键字参数、返回一段 Markdown 字符串（例如 `demo_summary.py` 的 `render_summary`、`demo_table.py` 的 `render_table`）。这一层只管生成内容，不关心自己会被放进文档的哪个位置。
 - **`render_template.py`**：整个渲染流程只有这一个模块，内部按职责分三段：
   - **render block 协议**：解析/校验 `RENDER:START/END` 标记（`validate_key`）、从源模板里按 key 提取区块内容（`extract_block_templates`）、把新内容写回目标文件时的流式扫描 + 原子替换（临时文件 + `fsync` + `os.replace`）+ 符号链接防护（`update_blocks_file`/`update_block_file`）。
-  - **渲染函数注册表**：函数名到 Python 函数的静态白名单（`FUNCTIONS`）。负责校验函数名/参数/返回内容是否合法，只允许调用显式注册过的函数，不接受动态 import 或按名字反射调用任意代码。`render_function` 是它对外暴露的调用入口。注意这里只注册"函数"，不注册"render block key"——key 是否存在完全由 `extract_block_templates` 扫描 `template.md` 决定：扫到就能局部更新，扫不到就报错，不需要也不应该预先在代码里声明一份 key 列表。
+  - **渲染函数注册表**：函数名到 Python 函数的静态白名单（`FUNCTIONS`）。负责校验函数名/参数/返回内容是否合法，只允许调用显式注册过的函数，不接受动态 import 或按名字反射调用任意代码。`render_function` 是它对外暴露的调用入口。注意这里只注册"函数"，不注册"render block key"——key 是否存在完全由 `extract_block_templates` 扫描 `template.md` 决定：扫到就能局部更新，扫不到就静默跳过（不报错），不需要也不应该预先在代码里声明一份 key 列表。
   - **Jinja2 渲染 + CLI**：`render_document`/`render_to_path` 做全量渲染（用 Jinja2 渲染整份 `template.md`），`render_selected_blocks` 只渲染指定 key 对应的模板片段供 `--key` 局部更新使用，`main()` 负责 `--source`/`--output`/`--check`/`--key` 等 CLI 参数解析和落盘。
 - **`output/template.md`**：渲染结果，不建议手工编辑——下次全量/局部渲染都会覆盖对应内容；这是生成产物，`.gitignore` 里已排除，不提交到 git。
 - **`tests/`**：单元测试，覆盖全量渲染、局部更新、`--check`、符号链接拒绝、原地更新等场景。
@@ -84,6 +84,15 @@ uv run render_template.py --key demo.summary --output output/template.md
 ```
 
 这样能保证"只激活指定 key 对应的 render block，其他内容和 render block 都不变化"——即使是第一次生成也不会意外触发别的渲染函数。之后再对同一个输出文件用其他 key 跑 `--key`，同样只会改动那个 key 对应的内容，此前已渲染的 block 不受影响。想要一次性渲染所有 block，运行不带 `--key` 的全量渲染即可。
+
+`--key` 传的值不需要预先注册、也不校验是否存在——找不找得到完全取决于扫描 `template.md`（以及局部更新时的目标文件）的结果：扫到就更新，扫不到就跳过，**不会报错**。命令执行完会汇报"N/M 个 block"，M 是你传了几个 `--key`，N 是其中实际扫描到并更新的个数，括号里列出具体是哪些 key：
+
+```bash
+uv run render_template.py --key demo.summary --key typo.key
+# 已生成 1/2 个 block（demo.summary）：output/template.md
+```
+
+这个设计是故意的：key 是否存在这件事，`template.md` 本身就是唯一的事实来源，命令行没必要再单独校验一遍、也没必要为了一个手滑的 key 名把整次调用搞失败——多传几个 key 试一下，看统计结果就知道哪些真正命中了。
 
 `--source` 和 `--output` 可以指向同一个文件，原地更新：
 

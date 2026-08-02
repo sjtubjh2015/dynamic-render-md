@@ -18,7 +18,18 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from jinja2.exceptions import TemplateError
@@ -99,7 +110,12 @@ def _sha256_file(path: Path) -> bytes:
 
 
 def extract_block_templates(path: Path, keys: Iterable[str]) -> Dict[str, str]:
-    """Extract the Jinja body of selected keyed blocks from a source template."""
+    """Extract the Jinja body of selected keyed blocks from a source template.
+
+    Requested keys that don't exist as RENDER:START/END markers in ``path``
+    are silently omitted from the result rather than raising — callers that
+    care how many were actually found can compare against ``requested``.
+    """
 
     requested = [validate_key(key) for key in keys]
     if not requested:
@@ -156,11 +172,7 @@ def extract_block_templates(path: Path, keys: Iterable[str]) -> Dict[str, str]:
         if active_key is not None:
             raise RenderBlockError(f"render block {active_key!r} 缺少 END 标记")
 
-    missing = requested_set - set(extracted)
-    if missing:
-        missing_text = ", ".join(sorted(missing))
-        raise RenderBlockError(f"模板中找不到 render block：{missing_text}")
-    return {key: extracted[key] for key in requested}
+    return {key: extracted[key] for key in requested if key in extracted}
 
 
 def _prepared_content(content: str) -> Tuple[str, ...]:
@@ -173,12 +185,25 @@ def _prepared_content(content: str) -> Tuple[str, ...]:
     return tuple(content.strip("\r\n").splitlines())
 
 
+class BlockUpdateResult(NamedTuple):
+    """Outcome of a keyed partial update.
+
+    ``updated_keys`` lists, in sorted order, which of the requested keys were
+    actually found as RENDER:START/END markers in the target file and
+    replaced. Requested keys not found there are silently skipped rather than
+    raising — they simply don't appear in ``updated_keys``.
+    """
+
+    changed: bool
+    updated_keys: Tuple[str, ...]
+
+
 def update_blocks_file(
     path: Path,
     replacements: Mapping[str, str],
     *,
     check_only: bool = False,
-) -> bool:
+) -> BlockUpdateResult:
     """Replace selected blocks in one streaming pass and atomically install it."""
     if not replacements:
         raise RenderBlockError("至少需要选择一个 render block")
@@ -284,23 +309,18 @@ def update_blocks_file(
                     raise RenderBlockError(
                         f"render block {active_key!r} 缺少 END 标记"
                     )
-                missing = set(prepared) - replaced_keys
-                if missing:
-                    missing_text = ", ".join(sorted(missing))
-                    raise RenderBlockError(
-                        f"输出文件中找不到 render block：{missing_text}"
-                    )
                 destination.flush()
                 os.fsync(destination.fileno())
 
+        updated_keys = tuple(sorted(replaced_keys))
         unchanged = _sha256_file(target) == updated_digest.digest()
         if unchanged or check_only:
             temporary_path.unlink()
-            return not unchanged
+            return BlockUpdateResult(changed=not unchanged, updated_keys=updated_keys)
 
         os.chmod(temporary_path, original_mode)
         os.replace(temporary_path, target)
-        return True
+        return BlockUpdateResult(changed=True, updated_keys=updated_keys)
     except (OSError, UnicodeError, RenderBlockError):
         if file_descriptor_open:
             try:
@@ -322,7 +342,7 @@ def update_block_file(
     check_only: bool = False,
 ) -> bool:
     """Backward-compatible single-block wrapper."""
-    return update_blocks_file(path, {key: content}, check_only=check_only)
+    return update_blocks_file(path, {key: content}, check_only=check_only).changed
 
 
 # ---------------------------------------------------------------------------
@@ -613,6 +633,15 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _apply_keyed_update(
+    output: Path, rendered: Mapping[str, str], *, check_only: bool
+) -> BlockUpdateResult:
+    """Call ``update_blocks_file``, tolerating an empty (all-keys-missing) render."""
+    if not rendered:
+        return BlockUpdateResult(changed=False, updated_keys=())
+    return update_blocks_file(output, rendered, check_only=check_only)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parse_args(argv)
     default_source = SOURCE_PATH.resolve()
@@ -622,25 +651,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    created = False
+    updated_keys: Optional[Tuple[str, ...]] = None
     try:
         if not args.keys:
             changed = render_to_path(args.source, args.output, check_only=args.check)
-        elif not args.output.exists():
-            _validate_regular_file(args.source, "Jinja2 源模板")
-            if args.check:
-                changed = True
-            else:
-                _seed_output_from_source(args.source, args.output)
-                changed = update_blocks_file(
-                    args.output,
-                    render_selected_blocks(args.keys, args.source),
-                )
         else:
-            changed = update_blocks_file(
-                args.output,
-                render_selected_blocks(args.keys, args.source),
-                check_only=args.check,
-            )
+            rendered = render_selected_blocks(args.keys, args.source)
+            if not args.output.exists():
+                _validate_regular_file(args.source, "Jinja2 源模板")
+                if args.check:
+                    changed = True
+                    updated_keys = tuple(sorted(rendered))
+                else:
+                    _seed_output_from_source(args.source, args.output)
+                    result = _apply_keyed_update(args.output, rendered, check_only=False)
+                    changed = True
+                    updated_keys = result.updated_keys
+                    created = True
+            else:
+                result = _apply_keyed_update(args.output, rendered, check_only=args.check)
+                changed = result.changed
+                updated_keys = result.updated_keys
     except (
         OSError,
         UnicodeError,
@@ -652,7 +685,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"错误：Jinja2 渲染失败：{exc}", file=sys.stderr)
         return 1
 
-    target = f"blocks {', '.join(args.keys)}" if args.keys else str(args.output)
+    if args.keys:
+        found = len(updated_keys)
+        requested = len(args.keys)
+        stats = f"{found}/{requested} 个 block"
+        if updated_keys:
+            stats += f"（{', '.join(updated_keys)}）"
+        target = stats
+    else:
+        target = str(args.output)
 
     if args.check:
         if changed:
@@ -663,7 +704,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if changed:
         if args.keys:
-            print(f"已更新 {target}：{args.output}")
+            verb = "已生成" if created else "已更新"
+            print(f"{verb} {target}：{args.output}")
         else:
             print(f"已生成：{args.output}")
     else:
