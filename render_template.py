@@ -23,8 +23,8 @@ from typing import Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequen
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from jinja2.exceptions import TemplateError
 
-from renderers.demo_summary import render_summary
-from renderers.demo_table import render_table
+# from renderers.demo_summary import render_summary
+# from renderers.demo_table import render_table
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -346,15 +346,15 @@ class RendererSpec:
 
 
 RENDERERS: Mapping[str, RendererSpec] = {
-    "demo.summary": RendererSpec(
-        function_name="render_summary",
-        function=render_summary,
-        default_kwargs={"title": "自动生成摘要"},
-    ),
-    "demo.table": RendererSpec(
-        function_name="render_table",
-        function=render_table,
-    ),
+    # "demo.summary": RendererSpec(
+    #     function_name="render_summary",
+    #     function=render_summary,
+    #     default_kwargs={"title": "自动生成摘要"},
+    # ),
+    # "demo.table": RendererSpec(
+    #     function_name="render_table",
+    #     function=render_table,
+    # ),
 }
 FUNCTIONS: Mapping[str, RendererSpec] = {
     spec.function_name: spec for spec in RENDERERS.values()
