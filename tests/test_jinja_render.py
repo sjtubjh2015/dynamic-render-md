@@ -3,7 +3,6 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from jinja2 import StrictUndefined
 from jinja2.exceptions import TemplateSyntaxError, UndefinedError
@@ -12,13 +11,12 @@ from render_template import (
     OUTPUT_PATH,
     SOURCE_PATH,
     RenderBlockError,
+    RendererError,
     available_function_names,
-    available_keys,
     create_environment,
     main,
-    render_block,
-    render_blocks,
     render_document,
+    render_function,
     render_selected_blocks,
     render_to_path,
     update_block_file,
@@ -93,7 +91,7 @@ class JinjaOutputTests(unittest.TestCase):
             changed = update_block_file(
                 output,
                 "demo.summary",
-                render_block("demo.summary", parameters={"title": "自定义摘要"}),
+                render_function("render_summary", parameters={"title": "自定义摘要"}),
             )
             after = output.read_text(encoding="utf-8")
 
@@ -117,7 +115,7 @@ class JinjaOutputTests(unittest.TestCase):
             changed = update_block_file(
                 output,
                 "demo.summary",
-                render_block("demo.summary", parameters={"title": "自定义摘要"}),
+                render_function("render_summary", parameters={"title": "自定义摘要"}),
                 check_only=True,
             )
             self.assertTrue(changed)
@@ -136,7 +134,10 @@ class JinjaOutputTests(unittest.TestCase):
             render_to_path(SOURCE_TEMPLATE, output)
             changed = update_blocks_file(
                 output,
-                render_blocks(["demo.summary", "demo.table"]),
+                {
+                    "demo.summary": render_function("render_summary"),
+                    "demo.table": render_function("render_table"),
+                },
             )
             self.assertTrue(changed)
             result = output.read_text(encoding="utf-8")
@@ -343,36 +344,22 @@ class RendererContractTests(unittest.TestCase):
             ("render_summary", "render_table"),
         )
 
-    def test_demo_renderer_exposes_stable_keys(self) -> None:
-        blocks = render_blocks(available_keys())
-        self.assertEqual(set(blocks), {"demo.summary", "demo.table"})
-        for key, content in blocks.items():
-            self.assertIsInstance(key, str)
+    def test_registered_functions_render_stable_output(self) -> None:
+        for function_name in available_function_names():
+            content = render_function(function_name)
             self.assertIsInstance(content, str)
             self.assertNotIn("{{", content)
 
-    def test_selected_renderer_only_returns_selected_keys(self) -> None:
-        with patch(
-            "render_template.render_block",
-            side_effect=lambda key: f"rendered:{key}",
-        ) as mocked:
-            blocks = render_blocks(["demo.summary"])
-        self.assertEqual(set(blocks), {"demo.summary"})
-        mocked.assert_called_once_with("demo.summary")
+    def test_render_function_rejects_unregistered_name(self) -> None:
+        with self.assertRaises(RendererError):
+            render_function("not_a_registered_function")
 
-    def test_renderer_function_accepts_named_parameters(self) -> None:
-        content = render_block(
-            "demo.summary",
+    def test_render_function_accepts_named_parameters(self) -> None:
+        content = render_function(
+            "render_summary",
             parameters={"title": "自定义摘要"},
         )
         self.assertIn("> 自定义摘要。", content)
-
-    def test_batch_renderer_passes_parameters_to_selected_function(self) -> None:
-        blocks = render_blocks(
-            ["demo.summary"],
-            parameters_by_key={"demo.summary": {"title": "批量摘要"}},
-        )
-        self.assertIn("> 批量摘要。", blocks["demo.summary"])
 
 
 if __name__ == "__main__":

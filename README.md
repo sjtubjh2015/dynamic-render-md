@@ -16,7 +16,7 @@ tests/                单元测试
 - **`renderers/`**：具体的渲染函数实现，每个函数接收关键字参数、返回一段 Markdown 字符串（例如 `demo_summary.py` 的 `render_summary`、`demo_table.py` 的 `render_table`）。这一层只管生成内容，不关心自己会被放进文档的哪个位置。
 - **`render_template.py`**：整个渲染流程只有这一个模块，内部按职责分三段：
   - **render block 协议**：解析/校验 `RENDER:START/END` 标记（`validate_key`）、从源模板里按 key 提取区块内容（`extract_block_templates`）、把新内容写回目标文件时的流式扫描 + 原子替换（临时文件 + `fsync` + `os.replace`）+ 符号链接防护（`update_blocks_file`/`update_block_file`）。
-  - **渲染函数注册表**：key 到渲染函数的静态白名单（`RENDERERS`）。负责校验函数名/参数/返回内容是否合法，只允许调用显式注册过的函数，不接受动态 import 或按名字反射调用任意代码。`render_function`/`render_block`/`render_blocks` 是它对外暴露的调用入口。
+  - **渲染函数注册表**：函数名到 Python 函数的静态白名单（`FUNCTIONS`）。负责校验函数名/参数/返回内容是否合法，只允许调用显式注册过的函数，不接受动态 import 或按名字反射调用任意代码。`render_function` 是它对外暴露的调用入口。注意这里只注册"函数"，不注册"render block key"——key 是否存在完全由 `extract_block_templates` 扫描 `template.md` 决定：扫到就能局部更新，扫不到就报错，不需要也不应该预先在代码里声明一份 key 列表。
   - **Jinja2 渲染 + CLI**：`render_document`/`render_to_path` 做全量渲染（用 Jinja2 渲染整份 `template.md`），`render_selected_blocks` 只渲染指定 key 对应的模板片段供 `--key` 局部更新使用，`main()` 负责 `--source`/`--output`/`--check`/`--key` 等 CLI 参数解析和落盘。
 - **`output/template.md`**：渲染结果，不建议手工编辑——下次全量/局部渲染都会覆盖对应内容；这是生成产物，`.gitignore` 里已排除，不提交到 git。
 - **`tests/`**：单元测试，覆盖全量渲染、局部更新、`--check`、符号链接拒绝、原地更新等场景。
@@ -96,17 +96,19 @@ uv run render_template.py --source draft.md --output draft.md --key demo.summary
 
 **项目默认的 `template.md`（即省略 `--source` 时的路径）不允许作为原地更新的目标**：如果 `--source` 和 `--output` 同时解析到这个默认路径，命令会直接报错退出，不会执行任何渲染。这是为了防止手滑把项目的主模板"烧成"静态文档、丢失里面的 `{{ render(...) }}` 调用。想要原地更新，请先把模板复制成别的文件名（如上面的 `draft.md`）再操作；`template.md` 本身作为 `--source`、输出到其他路径（包括默认的 `output/template.md`）不受这条限制影响。
 
-每个 render function 返回 Markdown 字符串。函数名和默认参数在 `render_template.py` 的 `RENDERERS` 注册表里显式注册：
+每个 render function 返回 Markdown 字符串。函数名和默认参数在 `render_template.py` 的 `FUNCTIONS` 注册表里显式注册：
 
 ```python
-from render_template import render_block
+from render_template import render_function
 
 
-render_block(
-    "demo.summary",
+render_function(
+    "render_summary",
     parameters={"title": "自定义摘要"},
 )
 ```
+
+`render()` 只能调用这里注册过的函数名，未注册的名字会直接报错，不会有任何隐式 fallback。
 
 模板中的函数调用和参数会在全量渲染时直接生效。使用 `--key` 局部更新时，程序只提取并渲染对应 key 的模板内容，因此模板中指定的函数和参数同样会生效。
 

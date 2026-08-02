@@ -23,8 +23,8 @@ from typing import Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequen
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from jinja2.exceptions import TemplateError
 
-# from renderers.demo_summary import render_summary
-# from renderers.demo_table import render_table
+from renderers.demo_summary import render_summary
+from renderers.demo_table import render_table
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -326,11 +326,15 @@ def update_block_file(
 
 
 # ---------------------------------------------------------------------------
-# Static renderer registry: key -> explicitly imported Python function.
+# Static renderer registry: function name -> explicitly imported Python
+# function.
 #
-# The registry is deliberately static: a key supplied by a caller can select
+# The registry is deliberately static: a name supplied by a caller can select
 # a registered function, but cannot choose an import path or execute
-# arbitrary code.
+# arbitrary code. Render block *keys* (the RENDER:START/END markers) are not
+# registered here — they only need to exist in the template itself; whichever
+# key extract_block_templates finds gets updated, whichever it doesn't is
+# left alone.
 # ---------------------------------------------------------------------------
 
 RendererFunction = Callable[..., str]
@@ -340,29 +344,17 @@ RendererFunction = Callable[..., str]
 class RendererSpec:
     """Describe one registered function and its optional default arguments."""
 
-    function_name: str
     function: RendererFunction
     default_kwargs: Mapping[str, object] = field(default_factory=dict)
 
 
-RENDERERS: Mapping[str, RendererSpec] = {
-    # "demo.summary": RendererSpec(
-    #     function_name="render_summary",
-    #     function=render_summary,
-    #     default_kwargs={"title": "自动生成摘要"},
-    # ),
-    # "demo.table": RendererSpec(
-    #     function_name="render_table",
-    #     function=render_table,
-    # ),
-}
 FUNCTIONS: Mapping[str, RendererSpec] = {
-    spec.function_name: spec for spec in RENDERERS.values()
+    "render_summary": RendererSpec(
+        function=render_summary,
+        default_kwargs={"title": "自动生成摘要"},
+    ),
+    "render_table": RendererSpec(function=render_table),
 }
-
-
-def available_keys() -> Tuple[str, ...]:
-    return tuple(sorted(RENDERERS))
 
 
 def available_function_names() -> Tuple[str, ...]:
@@ -417,58 +409,6 @@ def render_function(
             f"render function {function_name} 执行失败：{exc}"
         ) from exc
     return _validate_content(function_name, content)
-
-
-def render_block(
-    key: str,
-    *,
-    parameters: Mapping[str, object] | None = None,
-) -> str:
-    """Call exactly one registered function."""
-
-    validated_key = validate_key(key)
-    if validated_key not in RENDERERS:
-        raise RendererError(f"没有注册 render block key：{validated_key}")
-    spec = RENDERERS[validated_key]
-    return render_function(spec.function_name, parameters=parameters)
-
-
-def render_blocks(
-    keys: Iterable[str],
-    *,
-    parameters_by_key: Mapping[str, Mapping[str, object]] | None = None,
-) -> Dict[str, str]:
-    """Call only the selected functions, preserving the requested key order."""
-
-    selected_parameters = {} if parameters_by_key is None else parameters_by_key
-    if not isinstance(selected_parameters, Mapping):
-        raise RendererError("parameters_by_key 必须是 mapping")
-
-    normalized_parameters: Dict[str, Mapping[str, object]] = {}
-    for key, parameters in selected_parameters.items():
-        normalized_key = validate_key(key)
-        if normalized_key in normalized_parameters:
-            raise RendererError(f"parameters_by_key 中 key {key!r} 重复")
-        normalized_parameters[normalized_key] = parameters
-
-    rendered: Dict[str, str] = {}
-    for key in keys:
-        validated_key = validate_key(key)
-        if validated_key in rendered:
-            raise RendererError(f"render block key {validated_key!r} 重复选择")
-        parameters = normalized_parameters.get(validated_key)
-        if parameters is None:
-            rendered[validated_key] = render_block(validated_key)
-        else:
-            rendered[validated_key] = render_block(validated_key, parameters=parameters)
-
-    unknown_parameter_keys = set(normalized_parameters) - set(rendered)
-    if unknown_parameter_keys:
-        unknown = ", ".join(sorted(unknown_parameter_keys))
-        raise RendererError(f"parameters_by_key 包含未选择的 key：{unknown}")
-    if not rendered:
-        raise RendererError("至少需要选择一个 render block")
-    return rendered
 
 
 # ---------------------------------------------------------------------------
@@ -666,9 +606,9 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         "--key",
         dest="keys",
         action="append",
-        choices=available_keys(),
         metavar="KEY",
-        help="只更新指定 render block；可重复传入；省略时全量渲染",
+        help="只更新指定 render block；key 是否存在由模板扫描决定，"
+        "不做预注册校验；可重复传入；省略时全量渲染",
     )
     return parser.parse_args(argv)
 
