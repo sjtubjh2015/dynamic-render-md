@@ -34,8 +34,8 @@ from typing import (
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from jinja2.exceptions import TemplateError
 
-from renderers.demo_summary import render_summary
-from renderers.demo_table import render_table
+# from renderers.demo_summary import render_summary
+# from renderers.demo_table import render_table
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -369,11 +369,11 @@ class RendererSpec:
 
 
 FUNCTIONS: Mapping[str, RendererSpec] = {
-    "render_summary": RendererSpec(
-        function=render_summary,
-        default_kwargs={"title": "自动生成摘要"},
-    ),
-    "render_table": RendererSpec(function=render_table),
+    # "render_summary": RendererSpec(
+    #     function=render_summary,
+    #     default_kwargs={"title": "自动生成摘要"},
+    # ),
+    # "render_table": RendererSpec(function=render_table),
 }
 
 
